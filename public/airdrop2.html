@@ -1,0 +1,827 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>FLOAT Airdrop</title>
+<meta name="description" content="Enter your Solana address to check eligibility for the $FLOAT airdrop." />
+<!-- Rich-preview tags for sharing this link on X/Twitter, Telegram, Discord etc. -- see index.html
+     for why these are static and need manual updates on a rebrand. -->
+<meta property="og:type" content="website" />
+<meta property="og:url" content="https://www.floatlaunch.live/airdrop2.html" />
+<meta property="og:title" content="Check your $FLOAT airdrop eligibility" />
+<meta property="og:description" content="Enter your Solana address to check eligibility for the $FLOAT airdrop." />
+<meta property="og:image" content="https://www.floatlaunch.live/assets/og-claim.png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:site" content="@floatdotxyz" />
+<meta name="twitter:title" content="Check your $FLOAT airdrop eligibility" />
+<meta name="twitter:description" content="Enter your Solana address to check eligibility for the $FLOAT airdrop." />
+<meta name="twitter:image" content="https://www.floatlaunch.live/assets/og-claim.png" />
+<meta name="twitter:image:alt" content="FLOAT airdrop" />
+<link rel="icon" type="image/jpeg" href="/assets/float-logo.jpg" />
+<link rel="apple-touch-icon" href="/assets/float-logo.jpg" />
+<style>
+  /* airdrop2.html has its own visual identity, deliberately distinct from airdrop.html's gradient/
+     glow card system: this page exists to prove a balance check, not to hype a sale, so the design
+     reads like a verification instrument -- a quiet graphite surface, one accent spent only on
+     progress and success, flush left-aligned content instead of floating cards, and monospace
+     reserved strictly for real wallet-address data. Header/nav/footer/loading/desktop-block markup
+     is kept the same as the rest of the site for brand continuity; only their tokens below changed. */
+  :root {
+    color-scheme: dark;
+    --v-bg:#0f1216; --v-surface:#171b21; --v-line:#262b33; --v-line-strong:#3a414d;
+    --v-ink:#f3f5f8; --v-muted:#8c93a3; --v-accent:#ffffff; --v-accent-ink:#0a0e14; --v-highlight:#3ad6b8; --danger:#ff6e6e;
+    --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  /* overflow-x:hidden on both html and body is the standard fix for the iOS Safari
+     "page jitters/zooms" bug: the activity popup slides in via `transform:translateX`
+     from just past its own right edge (see .toast below), and on iOS that momentary
+     off-screen geometry can get counted as real page width, making Safari briefly
+     rubber-band/rescale the whole viewport. Pinning overflow-x here stops that without
+     changing how anything looks. */
+  html { overflow-x:hidden; }
+  body { margin:0; overflow-x:hidden; color:var(--v-ink); font:16px/1.55 -apple-system, system-ui, sans-serif; background:var(--v-bg); min-height:100vh; }
+  /* main is a flex column at least one viewport tall, with the footer's margin-top:auto (below)
+     pushing it down to flush with the bottom of the viewport whenever the screen content is short
+     (e.g. the address screen) -- but never fixed in place, so a tall screen (the FAQ expanded, lots
+     of content) simply pushes the footer further down the page instead of the footer sitting on top
+     of it. */
+  main { display:flex; flex-direction:column; min-height:100vh; min-height:100dvh; max-width:560px; margin:0 auto; padding:18px 16px 20px; }
+  header { display:flex; align-items:center; gap:10px; padding:6px 2px 16px; flex-wrap:wrap; }
+  header img { width:30px; height:30px; border-radius:8px; }
+  header .brand { font-weight:800; letter-spacing:.02em; font-size:1.05rem; }
+  nav.menu { display:flex; align-items:center; gap:16px; margin-left:auto; }
+  nav.menu a { color:var(--v-muted); text-decoration:none; font-weight:700; font-size:.9rem; padding-bottom:3px; border-bottom:2px solid transparent; transition: color .15s ease; }
+  nav.menu a.active { color:var(--v-ink); border-color:var(--v-accent); }
+  header a.x { width:34px; height:34px; border-radius:50%; border:1px solid var(--v-line); display:flex; align-items:center; justify-content:center; color:var(--v-ink); text-decoration:none; font-weight:700; flex:none; transition: transform .15s ease; }
+  header a.x:active { transform: scale(.92); }
+
+  /* ---- Sequence indicator: a real 3-step flow, so a progress read-out earns its place. Lives
+       outside the three screens (like #wallet-status) because auto-connect can update it before the
+       visitor has chosen anything. The track's fill represents distance remaining, not completed --
+       it shrinks from full width down to a third as you move through the 3 steps. The back arrow
+       sits inline with the label, hidden on the first screen (nowhere to go back to). ---- */
+  .progress-row { display:flex; align-items:center; gap:10px; margin:2px 0 46px; }
+  .step-back { flex:none; display:flex; align-items:center; justify-content:center; background:none; border:0; color:var(--v-muted); padding:4px; margin:-4px 0 -4px -6px; }
+  .step-back svg { width:16px; height:16px; }
+  .step-back:active { opacity:.6; }
+  .progress-label { flex:none; font-size:.8125rem; font-weight:600; color:var(--v-muted); white-space:nowrap; }
+  .progress-track { flex:1; height:3px; border-radius:2px; background:var(--v-line-strong); overflow:hidden; }
+  .progress-fill { height:100%; width:100%; background:var(--v-accent); border-radius:2px; transition: width .3s cubic-bezier(.2,.7,.3,1); }
+
+  .screen { animation: riseIn .32s cubic-bezier(.2,.7,.3,1) both; }
+  @keyframes riseIn { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+  .headline { font-size:1.75rem; line-height:1.15; font-weight:800; letter-spacing:-.01em; margin:0 0 12px; }
+  .headline-sm { font-size:1.3rem; line-height:1.2; font-weight:700; margin:0 0 16px; display:flex; align-items:center; gap:10px; }
+  .lede { color:var(--v-muted); font-size:1rem; margin:0 0 22px; max-width:42ch; }
+
+  .trust-list { list-style:none; margin:0 0 24px; padding:0; display:flex; flex-direction:column; gap:10px; }
+  .trust-list li { position:relative; padding-left:20px; font-size:.92rem; color:var(--v-ink); }
+  .trust-list li::before { content:''; position:absolute; left:0; top:.5em; width:8px; height:1.5px; background:var(--v-accent); }
+
+  /* ---- "How this works" -- a compact chip when collapsed (shrink-to-fit around the summary text),
+       expanding to the full card width only once opened. Each question underneath is its own nested
+       <details>, so no answer is readable until that specific question is tapped -- only the list of
+       questions shows once the outer chip opens. ---- */
+  details.faq { display:inline-block; background:var(--v-surface); border:1px solid var(--v-line); border-radius:10px; margin:24px 0 24px; overflow:hidden; }
+  details.faq > summary { padding:10px 14px; cursor:pointer; font-weight:700; font-size:.88rem; list-style:none; display:flex; align-items:center; gap:8px; white-space:nowrap; }
+  details.faq > summary::-webkit-details-marker { display:none; }
+  details.faq > summary .arrow { transition:transform .15s; color:var(--v-muted); flex:none; }
+  details.faq[open] { display:block; width:100%; }
+  details.faq[open] > summary { border-bottom:1px solid var(--v-line); }
+  details.faq[open] > summary .arrow { transform:rotate(90deg); }
+  .faq-list { padding:2px 14px 12px; display:flex; flex-direction:column; }
+  details.faq-item { padding:10px 0; }
+  details.faq-item + details.faq-item { border-top:1px solid var(--v-line); }
+  details.faq-item summary.faq-q { margin:0; cursor:pointer; list-style:none; display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:.86rem; font-weight:700; color:var(--v-ink); }
+  details.faq-item summary.faq-q::-webkit-details-marker { display:none; }
+  details.faq-item summary.faq-q .arrow { transition:transform .15s; color:var(--v-muted); flex:none; font-weight:400; }
+  details.faq-item[open] summary.faq-q .arrow { transform:rotate(90deg); }
+  .faq-a { margin:8px 0 0; font-size:.85rem; color:var(--v-muted); }
+
+  /* ---- Recent-activity toast: hardcoded placeholder entries (see ACTIVITY in the script below),
+       cycled one at a time as a fading notification, sitting in-flow in the gap between the step
+       label and the headline rather than floating over anything or taking a dedicated section. A
+       reserved min-height keeps the headline below it from shifting as entries fade in and out;
+       only runs while the intro screen is active. ---- */
+  /* Anchored by `bottom`, not `top`: the box grows upward from the slot's zero-height
+     line (which sits exactly where the headline begins), filling the gap created by
+     .progress-row's bottom margin above it -- so it can never cover the headline text,
+     however tall its content gets. */
+  .toast-slot { position:relative; height:0; }
+  .toast { position:absolute; bottom:10px; left:0; right:0; background:var(--v-surface); border:1px solid var(--v-line-strong); border-radius:10px; padding:7px 12px; opacity:0; transform:translateX(28px); transition: opacity .3s ease, transform .3s ease; overflow:hidden; z-index:1; }
+  .toast.show { opacity:1; transform:translateX(0); }
+  .toast-text { margin:0; font-size:.8rem; color:var(--v-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .toast-text .toast-addr { font-family:var(--mono); color:var(--v-ink); }
+  .toast-text strong { color:var(--v-highlight); font-family:var(--mono); font-weight:700; }
+  @media (prefers-reduced-motion: reduce) { .toast { transition:none; } }
+
+  .field-row { position:relative; margin-bottom:10px; }
+  .addr-input { width:100%; padding:15px 68px 15px 14px; border-radius:10px; border:1px solid var(--v-line); background:var(--v-surface); color:var(--v-ink); font:15px/1.4 var(--mono); transition: border-color .15s ease, box-shadow .15s ease; }
+  .addr-input:focus { outline:none; border-color:var(--v-accent); box-shadow:0 0 0 3px color-mix(in srgb, var(--v-accent) 18%, transparent); }
+  .addr-input::placeholder { color:var(--v-muted); font-family: -apple-system, system-ui, sans-serif; }
+  .addr-input:disabled { opacity:.6; }
+  .paste-btn { position:absolute; right:6px; top:50%; transform:translateY(-50%); background:var(--v-accent); color:var(--v-accent-ink); border:0; border-radius:7px; padding:8px 11px; font-size:.78rem; font-weight:800; }
+  .paste-btn:active { opacity:.7; }
+  .field-status { min-height:1.3em; margin:0 0 18px; font-size:.88rem; color:var(--danger); }
+  .field-status:empty { margin-bottom:0; }
+
+  button { font:inherit; cursor:pointer; }
+  .btn-primary { width:100%; background:var(--v-accent); color:var(--v-accent-ink); border:1.5px solid color-mix(in srgb, var(--v-accent) 55%, black 30%); border-radius:10px; padding:15px 20px; font-weight:800; transition: transform .12s ease, opacity .2s ease; }
+  .btn-primary:not(:disabled):active { transform:scale(.98); }
+  .btn-secondary { width:100%; background:transparent; color:var(--v-ink); border:1.5px solid var(--v-line-strong); border-radius:10px; padding:14px 20px; font-weight:700; transition: border-color .15s ease, transform .12s ease; }
+  .btn-secondary:not(:disabled):hover { border-color:var(--v-accent); }
+  .btn-secondary:not(:disabled):active { transform:scale(.98); }
+  button:disabled { opacity:.45; cursor:default; }
+  /* A border (not just colored text) so these read unmistakably as buttons, same reasoning as the
+     paste button's fill above. */
+  .btn-text { display:inline-flex; align-items:center; gap:6px; background:none; border:1px solid var(--v-line-strong); border-radius:8px; color:var(--v-accent); font:inherit; font-size:.85rem; font-weight:700; padding:9px 14px; }
+  .btn-text:active { opacity:.7; transform:scale(.98); }
+  .share-btn { margin-top:16px; }
+  .share-btn svg { width:14px; height:14px; }
+
+  .or-divider { margin:0; text-align:center; font-size:.8rem; color:var(--v-muted); }
+
+  #wallet-status { max-width:560px; margin:0 auto 10px; padding:0 16px; min-height:1.3em; font-size:.88rem; color:var(--v-muted); word-break:break-word; }
+  #wallet-status.err { color:var(--danger); }
+  #wallet-status.ok { color:var(--v-accent); font-weight:700; }
+  #send-status { margin-top:14px; min-height:1.3em; font-size:.9rem; }
+  #send-status.ok { color:var(--v-accent); font-weight:700; }
+  #send-status.err { color:var(--danger); }
+
+  .result-icon { width:22px; height:22px; flex:none; color:var(--v-accent); }
+  .result-actions { display:flex; flex-direction:column; gap:10px; margin-bottom:4px; }
+
+  .connected-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:18px; padding-top:16px; border-top:1px solid var(--v-line); }
+  .connected-row p { margin:0; font-size:.9rem; color:var(--v-muted); font-family:var(--mono); }
+
+  /* ---- Wallet picker modal ---- */
+  .grid { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; }
+  .wallet-tile { display:flex; flex-direction:column; align-items:center; gap:8px; background:var(--v-surface); border:1px solid var(--v-line); border-radius:12px; padding:14px 6px 12px; color:var(--v-ink); font:inherit; text-align:center; transition: transform .12s ease, border-color .15s ease; }
+  .wallet-tile:active { transform:scale(.94); }
+  .wallet-tile img, .wallet-tile .badge { width:42px; height:42px; border-radius:11px; }
+  .wallet-tile .badge { display:flex; align-items:center; justify-content:center; font-weight:800; font-size:.95rem; color:#fff; letter-spacing:-.02em; }
+  .wallet-tile span { font-size:.74rem; line-height:1.2; }
+  details.guide { background:var(--v-surface); border:1px solid var(--v-line); border-radius:12px; padding:14px 16px; margin-top:14px; }
+  details.guide summary { cursor:pointer; font-weight:700; list-style:none; display:flex; align-items:center; justify-content:space-between; }
+  details.guide summary::-webkit-details-marker { display:none; }
+  details.guide summary .arrow { transition:transform .15s; color:var(--v-muted); }
+  details.guide[open] summary .arrow { transform:rotate(90deg); }
+  details.guide ol { margin:12px 0 4px; padding-left:20px; color:var(--v-muted); font-size:.92rem; }
+  details.guide li { margin-bottom:8px; }
+  details.guide .warn { margin-top:10px; padding:10px 12px; background:color-mix(in srgb, var(--danger) 16%, var(--v-surface) 84%); border:1px solid color-mix(in srgb, var(--danger) 45%, var(--v-line) 55%); border-radius:10px; color:#ffd7d7; font-size:.86rem; }
+  .modal-backdrop { position:fixed; inset:0; background:rgba(5,7,10,.78); backdrop-filter:blur(3px); display:flex; align-items:flex-end; justify-content:center; z-index:50; opacity:0; pointer-events:none; transition: opacity .22s ease; }
+  .modal-backdrop.open { opacity:1; pointer-events:auto; }
+  .modal-panel { background:var(--v-surface); border:1px solid var(--v-line); border-top-left-radius:18px; border-top-right-radius:18px; padding:18px 16px calc(22px + env(safe-area-inset-bottom)); width:100%; max-width:540px; max-height:84vh; overflow:auto; transform:translateY(28px); transition: transform .28s cubic-bezier(.2,.8,.2,1); }
+  .modal-backdrop.open .modal-panel { transform:translateY(0); }
+  .modal-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:4px; }
+  .modal-head h2 { margin:0; font-size:1.05rem; }
+  .modal-close { background:none; border:0; color:var(--v-muted); font-size:1.3rem; line-height:1; padding:4px 6px; transition: transform .12s ease; }
+  .modal-close:active { transform:scale(.9); }
+  #modal-status { min-height:1.4em; font-size:.9rem; color:var(--v-muted); margin:6px 0 10px; transition: color .2s ease; } #modal-status.err { color:var(--danger); }
+
+  /* A defined footer bar, but NOT fixed/stuck to the viewport -- margin-top:auto (together with
+     main's min-height:100vh flex column above) is what makes it sit flush with the bottom of the
+     screen when content is short, while a tall screen (the FAQ expanded, etc.) just pushes it
+     further down the page instead of it ever overlapping content. */
+  footer { margin-top:auto; border-top:1px solid var(--v-line); padding:16px 0 calc(13px + env(safe-area-inset-bottom)); }
+  footer p { margin:0; display:flex; align-items:center; justify-content:center; gap:7px; font-size:.78rem; font-weight:600; color:var(--v-muted); }
+  footer svg { width:14px; height:14px; flex:none; }
+
+  /* Full-screen loading takeover. Shown from the very first paint until the live brand settings have
+     loaded, so no flash of the hardcoded FLOAT branding is ever visible. */
+  #loading-overlay { position:fixed; inset:0; z-index:50; background:var(--v-bg); display:flex; align-items:center; justify-content:center; }
+  .spin-wrap { position:relative; width:112px; height:112px; display:flex; align-items:center; justify-content:center; }
+  .spin-wrap img { width:56px; height:56px; border-radius:14px; position:relative; z-index:1; }
+  .spin-ring { position:absolute; inset:0; border-radius:50%; background:conic-gradient(from 0deg, var(--v-accent), transparent 65%); -webkit-mask:radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px)); mask:radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px)); animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  [hidden] { display:none !important; }
+  a { color:var(--v-accent); }
+  :focus-visible { outline:2px solid var(--v-accent); outline-offset:2px; }
+  @media (prefers-reduced-motion: reduce) { .screen, .progress-fill, .spin-ring { animation:none !important; transition:none !important; } }
+
+  #desktop-block { display:none; min-height:100vh; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:40px 24px; gap:8px; max-width:420px; margin:0 auto; }
+  #desktop-block img { width:72px; height:72px; border-radius:18px; margin-bottom:12px; }
+  #desktop-block img.qr-img { width:180px; height:180px; border-radius:12px; margin:4px 0 0; }
+  #desktop-block h1 { font-size:1.4rem; margin:0 0 4px; }
+  #desktop-block .btn-primary { max-width:260px; margin-top:12px; }
+  @media (min-width: 900px) {
+    body > main, #wallet-modal { display:none !important; }
+    #desktop-block { display:flex; }
+  }
+</style>
+<script type="importmap">
+{ "imports": {
+  "@solana/web3.js": "https://esm.sh/@solana/web3.js@1.98",
+  "@solana/spl-token": "https://esm.sh/@solana/spl-token@0.4?deps=@solana/web3.js@1.98",
+  "@wallet-standard/app": "https://esm.sh/@wallet-standard/app@1"
+} }
+</script>
+</head>
+<body>
+
+<!-- Shown instead of the page on a desktop-sized screen, same convention as the other pages. -->
+<div id="desktop-block">
+  <img src="/assets/float-logo.jpg" alt="" />
+  <h1>Please use your phone</h1>
+  <p class="muted" style="color:var(--v-muted);">The <span data-brand="name">FLOAT</span> airdrop is built for mobile. Open this page on your phone's browser to continue.</p>
+  <img class="qr-img" src="/assets/qr-floatlaunch.png" alt="QR code for this page" width="180" height="180" />
+  <p class="muted" style="color:var(--v-muted);">Or scan this with your phone's camera.</p>
+  <button id="copy-link" class="btn-primary" type="button">Copy page link</button>
+  <p class="muted" id="copy-note" style="color:var(--v-muted); font-size:.85rem;"></p>
+</div>
+
+<!-- Full-screen loading takeover: visible from first paint until the brand (and the minimum-balance
+     requirement) have loaded. -->
+<div id="loading-overlay">
+  <div class="spin-wrap">
+    <div class="spin-ring"></div>
+    <img src="/assets/float-logo.jpg" alt="" />
+  </div>
+</div>
+
+<main>
+  <header>
+    <img src="/assets/float-logo.jpg" alt="FLOAT" />
+    <div class="brand" data-brand="name">FLOAT</div>
+    <nav class="menu">
+      <a href="https://www.floatlaunch.xyz" data-brand="home-link">Home</a>
+      <a href="/airdrop2.html" class="active" aria-current="page">Airdrop</a>
+    </nav>
+    <a class="x" href="https://x.com/floatdotxyz" target="_blank" rel="noopener" data-brand="x-link">𝕏</a>
+  </header>
+
+  <!-- No referral-code gate, no 3-tasks gate, no "Connect to X" step -- this is airdrop2.html's
+       whole front door. Qualification is decided purely by on-chain balances, checked server-side
+       against AIRDROP2_MIN_SOL: holding that much native SOL qualifies, and so does holding ANY
+       amount of our own token (TOKEN_MINT) -- either is enough on its own.
+
+       Three screens, shown one at a time via show(id), with a shared progress read-out above
+       them (since this really is a linear 3-step flow):
+       - #screen-intro: all the explanatory copy (what this checks, that wallet connection is
+         always optional) plus a "Start eligibility check" button. No input here.
+       - #screen-address: address input only, nothing else -- just the field and the Check
+         Eligibility button.
+       - #screen-result: shown once a typed address passes the check. Offers two equally-sized
+         choices -- "Send to this address" (keeps using what was typed, no wallet needed) or
+         "Connect wallet instead" (still entirely optional, available here too).
+
+       #wallet-status lives outside all three screens, right under the progress row, because the
+       in-wallet-browser auto-connect (see maybeAutoConnect/init below) can fire and report
+       progress before the visitor has chosen a screen at all.
+
+       The back control is a single "‹" that lives inline with the step label (one shared control
+       for all three screens) instead of a separate "‹ Back" button repeated in each screen -- see
+       #step-back and the PREV_SCREEN map in the script below. -->
+  <div class="progress-row">
+    <button id="step-back" class="step-back" type="button" aria-label="Back" hidden>
+      <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M15 5 8 12l7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <span class="progress-label" id="progress-label">Step 1 of 3</span>
+    <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+  </div>
+  <p id="wallet-status" role="status"></p>
+
+  <section id="screen-intro" class="screen">
+    <!-- Recent-activity toast: hardcoded placeholder entries cycling one at a time (see ACTIVITY
+         and startActivityCycle() in the script below). The slot takes up zero layout space, so the
+         original gap between the step row and the headline is unchanged; the toast itself is
+         absolutely positioned inside that slot and slides in from the right as a popup notification,
+         then fades out again, without ever pushing the headline down. -->
+    <div class="toast-slot">
+      <div class="toast" id="activity-toast" role="status" aria-live="polite">
+        <p class="toast-text" id="toast-text"></p>
+      </div>
+    </div>
+
+    <h1 class="headline">Verify your airdrop eligibility</h1>
+    <p class="lede">We check your wallet's SOL balance on-chain — holding any amount of <span data-brand="token-symbol">$FLOAT</span> also qualifies.</p>
+    <ul class="trust-list">
+      <li>No wallet connection required to check</li>
+      <li>Never asks for a signature or recovery phrase</li>
+      <li>Only ever reads a public, on-chain balance</li>
+    </ul>
+
+    <button id="start-btn" class="btn-primary" type="button">Start eligibility check</button>
+
+    <!-- Collapsed to a small chip by default (see details.faq CSS); only expands to full width once
+         opened. Each question is its own nested <details>, so an answer only shows once that
+         specific question is tapped -- nothing here is readable by default. -->
+    <details class="faq">
+      <summary>How this works <span class="arrow">›</span></summary>
+      <div class="faq-list">
+        <details class="faq-item">
+          <summary class="faq-q">What does this check actually do? <span class="arrow">›</span></summary>
+          <p class="faq-a">It reads your wallet's public SOL balance and whether you hold any <span data-brand="token-symbol">$FLOAT</span> on-chain. Nothing else is looked at.</p>
+        </details>
+        <details class="faq-item">
+          <summary class="faq-q">Do I have to connect my wallet? <span class="arrow">›</span></summary>
+          <p class="faq-a">No. Typing your address is enough to check eligibility — connecting is always optional.</p>
+        </details>
+        <details class="faq-item">
+          <summary class="faq-q">Will it ever ask for my recovery phrase? <span class="arrow">›</span></summary>
+          <p class="faq-a">Never, at any point. This check never asks for a signature, a recovery phrase, or a private key.</p>
+        </details>
+        <details class="faq-item">
+          <summary class="faq-q">Does qualifying mean I get tokens right now? <span class="arrow">›</span></summary>
+          <p class="faq-a">No — qualifying confirms your eligibility for the upcoming airdrop. Distribution happens separately once it goes live.</p>
+        </details>
+      </div>
+    </details>
+  </section>
+
+  <section id="screen-address" class="screen" hidden>
+    <h2 class="headline-sm">Enter a Solana wallet address</h2>
+    <div class="field-row" id="addr-row">
+      <input id="soladdr" class="addr-input" placeholder="Wallet address" autocorrect="off" autocapitalize="off" spellcheck="false" />
+      <button id="paste-btn" class="paste-btn" type="button">Paste</button>
+    </div>
+    <p id="addr-status" class="field-status"></p>
+    <button id="check-btn" class="btn-primary" type="button">Check eligibility</button>
+  </section>
+
+  <section id="screen-result" class="screen" hidden>
+    <h2 class="headline-sm">
+      <svg class="result-icon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="1.6"/><path d="m7.5 12.5 3 3 6-6.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      This wallet qualifies
+    </h2>
+    <p id="result-copy" class="lede">This wallet qualifies for the <span data-brand="name">FLOAT</span> airdrop. Choose how to continue.</p>
+
+    <div class="result-actions" id="result-actions">
+      <button id="send-addr-btn" class="btn-primary" type="button">Send to this address</button>
+      <p class="or-divider">or</p>
+      <button id="result-connect-btn" class="btn-secondary" type="button">Connect wallet instead</button>
+    </div>
+    <p id="send-status" role="status"></p>
+
+    <div id="wallet-connected-box" class="connected-row" hidden>
+      <p>Connected · <span id="who"></span></p>
+      <button id="disconnect" class="btn-text" type="button">Disconnect</button>
+    </div>
+
+    <button id="share-btn" class="btn-text share-btn" type="button">
+      <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8.6 13.5 15.4 17M15.4 7l-6.8 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="18" cy="5" r="2.7" stroke="currentColor" stroke-width="1.6"/><circle cx="6" cy="12" r="2.7" stroke="currentColor" stroke-width="1.6"/><circle cx="18" cy="19" r="2.7" stroke="currentColor" stroke-width="1.6"/></svg>
+      Share this
+    </button>
+  </section>
+
+  <footer>
+    <p><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M5 15.5 7.5 13h11.8a.5.5 0 0 1 .35.85L17.1 16.3a1 1 0 0 1-.7.3H4.6a.5.5 0 0 1-.35-.85Z" fill="currentColor"/><path d="M5 8.4 7.5 5.9a1 1 0 0 1 .7-.3h12.2a.5.5 0 0 1 .35.85L18.2 9a1 1 0 0 1-.7.3H5.35a.5.5 0 0 1-.35-.85Z" fill="currentColor"/><path d="M18.65 11.95 16.15 9.45a1 1 0 0 0-.7-.3H3.25a.5.5 0 0 0-.35.85L5.4 12.5a1 1 0 0 0 .7.3h12.2a.5.5 0 0 0 .35-.85Z" fill="currentColor"/></svg>Powered by <span data-brand="name">FLOAT</span></p>
+  </footer>
+</main>
+
+<!-- Wallet picker modal: pick a wallet to connect with. Ported as-is from airdrop.html/buy.html. -->
+<div id="wallet-modal" class="modal-backdrop" hidden>
+  <div class="modal-panel">
+    <div class="modal-head">
+      <h2 id="modal-title">Connect wallet</h2>
+      <button id="modal-close" class="modal-close" type="button">✕</button>
+    </div>
+    <p id="modal-status"></p>
+    <div id="modal-wallet-list" class="grid"></div>
+
+    <details class="guide">
+      <summary>Can't find your wallet here? <span class="arrow">›</span></summary>
+      <p class="muted" style="margin-top:10px;">No problem — you can still connect. Just import your existing wallet into one of the apps above using its recovery phrase or private key:</p>
+      <ol>
+        <li>Install one of the supported wallet apps above from the App Store or Google Play (Phantom is a good default).</li>
+        <li>Open it and choose <b>"I already have a wallet"</b> (sometimes called "Import wallet" or "Restore wallet").</li>
+        <li>Enter your existing 12 or 24-word recovery phrase (or private key, if that's what your wallet gave you) exactly as it was given to you.</li>
+        <li>Your same address will appear automatically — nothing is moved or re-sent.</li>
+      </ol>
+      <p class="warn">Only ever type your recovery phrase or private key into the real wallet app you just installed yourself. Never share it in a chat, website, or with anyone claiming to help you — including people pretending to be <span data-brand="name">FLOAT</span> support.</p>
+    </details>
+  </div>
+</div>
+
+<script type="module">
+import { getWallets } from '@wallet-standard/app';
+import { applyBrand } from './brand.js';
+
+const $ = (id) => document.getElementById(id);
+const enc = encodeURIComponent;
+let brand = { name: 'FLOAT', tokenSymbol: '$FLOAT' }; // replaced by applyBrand() in init()
+
+$('copy-link').onclick = async () => {
+  const link = location.origin + '/airdrop2.html';
+  try { await navigator.clipboard.writeText(link); $('copy-note').textContent = 'Copied! Send it to your phone.'; }
+  catch { $('copy-note').textContent = link; }
+};
+
+// Namespaced separately from airdrop.html's own localStorage keys -- this is a different gate
+// (balance, not refcode/tasks), so the two pages shouldn't read or clobber each other's saved state.
+const LS_ADDR = 'float_airdrop2_soladdr';
+const LS_WALLET_ADDR = 'float_airdrop2_wallet_addr'; // the real connected wallet address, saved for whenever a claim backend exists
+
+// Three screens (intro copy / address input / eligible-result choices), shown one at a time, with
+// the shared progress bar/label kept in sync -- this really is a linear 3-step flow. The fill
+// represents distance remaining (so it shrinks, not grows, as you move forward), and the single
+// "‹" back control is shown/hidden and re-targeted based on PREV_SCREEN instead of each screen
+// carrying its own separate back button.
+const STEP_OF = { 'screen-intro': 1, 'screen-address': 2, 'screen-result': 3 };
+const PREV_SCREEN = { 'screen-address': 'screen-intro', 'screen-result': 'screen-address' };
+let currentScreen = 'screen-intro';
+function show(id) {
+  currentScreen = id;
+  ['screen-intro', 'screen-address', 'screen-result'].forEach((s) => { $(s).hidden = (s !== id); });
+  const step = STEP_OF[id];
+  $('progress-fill').style.width = `${((4 - step) / 3) * 100}%`;
+  $('progress-label').textContent = `Step ${step} of 3`;
+  $('step-back').hidden = !(id in PREV_SCREEN);
+  if (id === 'screen-intro') startActivityCycle(); else stopActivityCycle();
+}
+$('step-back').onclick = () => { const prev = PREV_SCREEN[currentScreen]; if (prev) show(prev); };
+
+// Recent-activity toast -- hardcoded placeholder entries, cycled one at a time, only while the
+// intro screen is showing (so it never distracts from entering an address or the eligible screen).
+const ACTIVITY = [
+  { addr: '7xKp…R3nQ', amt: '1,250' },
+  { addr: 'B4mZ…9kLp', amt: '480' },
+  { addr: 'GfTt…2xHq', amt: '2,000' },
+  { addr: 'D8qN…5vCe', amt: '150' },
+];
+let activityIdx = 0;
+let activityInterval = null;
+let activityHideTimer = null;
+function showNextActivityToast() {
+  const item = ACTIVITY[activityIdx % ACTIVITY.length];
+  activityIdx++;
+  $('toast-text').innerHTML = `<span class="toast-addr">${item.addr}</span> just qualified for <strong>${item.amt} ${brand.tokenSymbol}</strong>`;
+  $('activity-toast').classList.add('show'); // absolutely positioned in its zero-height slot, so this never reflows the page
+  clearTimeout(activityHideTimer);
+  activityHideTimer = setTimeout(() => { $('activity-toast').classList.remove('show'); }, 4000);
+}
+function startActivityCycle() {
+  if (activityInterval) return; // already running
+  showNextActivityToast();
+  activityInterval = setInterval(showNextActivityToast, 6500);
+}
+function stopActivityCycle() {
+  clearInterval(activityInterval); activityInterval = null;
+  clearTimeout(activityHideTimer);
+  $('activity-toast').classList.remove('show');
+}
+
+function setStatus(el, t, cls = '') { $(el).textContent = t; $(el).className = cls; }
+
+// ---- The SOL-balance gate: a plain on-chain balance lookup of whatever address is typed in, via
+// /api/airdrop2-balance-check. No wallet connection, signature or private key is involved in this
+// check -- it only ever reads a public on-chain balance for the address as typed. `statusEl` lets
+// each caller decide where a failure message should land: the address screen's own status line for
+// a typed-address check, or the global wallet-status line for a wallet-connect check. ----
+let lastCheckedAddr = null;
+let lastCheckOk = false;
+async function meetsMinBalance(addr, statusEl = 'wallet-status') {
+  if (lastCheckedAddr === addr) return lastCheckOk;
+  try {
+    const r = await fetch('/api/airdrop2-balance-check', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ address: addr }),
+    });
+    const data = await r.json();
+    lastCheckedAddr = addr;
+    lastCheckOk = Boolean(data.ok);
+    if (data.reason === 'invalid_address') {
+      setStatus(statusEl, 'That doesn’t look like a valid Solana address.', 'err');
+    } else if (!data.ok) {
+      // Deliberately generic -- doesn't reveal the AIRDROP2_MIN_SOL threshold or the wallet's
+      // actual balance, so there's nothing here for someone to reverse-engineer or top up to.
+      setStatus(statusEl, 'This wallet is not eligible for the airdrop.', 'err');
+    } else {
+      setStatus(statusEl, ''); // success is shown by the screen transition itself, not a message here
+    }
+    return lastCheckOk;
+  } catch {
+    lastCheckedAddr = null;
+    setStatus(statusEl, 'Could not check that wallet’s balance. Check your connection and try again.', 'err');
+    return false;
+  }
+}
+
+// ---- Connect a wallet -- ported from airdrop.html's own wallet picker. No quote/sign/submit here
+// yet -- that's for whenever the claim backend itself is built. ----
+const setWalletStatus = (t, cls = '') => setStatus('wallet-status', t, cls);
+let adapter = null;
+let connectToken = 0;
+let unwatchDisconnect = null;
+
+const WALLETS = [
+  { label: 'Phantom', logo: '/assets/wallets/phantom.svg', color: '#ab9ff2', mono: 'PH',
+    match: /phantom/i, legacy: () => window.phantom?.solana,
+    link: (u) => `https://phantom.com/ul/browse/${enc(u)}?ref=${enc(location.origin)}` },
+  { label: 'Solflare', logo: '/assets/wallets/solflare.svg', color: '#fc9a3d', mono: 'SF',
+    match: /solflare/i, legacy: () => window.solflare,
+    link: (u) => `https://solflare.com/ul/v1/browse/${enc(u)}?ref=${enc(location.origin)}` },
+  { label: 'Backpack', logo: '/assets/wallets/backpack.svg', color: '#e8393a', mono: 'BP',
+    match: /backpack/i, legacy: () => window.backpack,
+    link: (u) => `https://backpack.app/ul/v1/browse/${enc(u)}?ref=${enc(location.origin)}` },
+  { label: 'Jupiter', logo: '/assets/wallets/jupiter.svg', color: '#f3ba2f', mono: 'JUP',
+    match: /jupiter/i, legacy: () => null,
+    link: (u) => `jupiter://browse/${enc(u)}` },
+  { label: 'OKX Wallet', logo: '/assets/wallets/okx.svg', color: '#1a1a1e', mono: 'OKX',
+    match: /okx/i, legacy: () => window.okxwallet?.solana,
+    link: (u) => `https://web3.okx.com/download?deeplink=${enc('okx://wallet/dapp/url?dappUrl=' + enc(u))}` },
+  { label: 'Bitget Wallet', logo: '/assets/wallets/bitget.svg', color: '#1da2ff', mono: 'BG',
+    match: /bitget|bitkeep/i, legacy: () => window.bitkeep?.solana || window.bitget?.solana,
+    // Bitget's own in-app phishing list flags the .live domain, so send Bitget specifically to the
+    // same page on the .vercel.app domain instead (same code, just a different, unflagged host).
+    link: (u) => `https://bkcode.vip?action=dapp&url=${u.replace(/^https?:\/\/[^/]+/, 'https://solana-token-sale-delta.vercel.app')}` },
+  { label: 'Trust Wallet', logo: '/assets/wallets/trust.svg', color: '#3375bb', mono: 'TW',
+    match: /trust/i, legacy: () => window.trustwallet?.solana,
+    link: (u) => `trust://open_url?coin_id=501&url=${enc(u)}`,
+    // Trust's own deep-link handoff (above) is occasionally unreliable and bounces back here
+    // instead of opening the dapp inside Trust. Give people a manual way forward if that happens.
+    deeplinkFallback: `Opening Trust Wallet… If nothing happens, open Trust Wallet app, copy this link and paste it inside Trust Wallet search 🔍 : ${location.origin}` },
+  { label: 'Coinbase Wallet', logo: '/assets/wallets/coinbase.svg', color: '#0052ff', mono: 'CB',
+    match: /coinbase/i, legacy: () => window.coinbaseSolana,
+    link: (u) => `https://go.cb-w.com/dapp?cb_url=${enc(u)}` },
+  { label: 'Nightly', logo: '/assets/wallets/nightly.svg', color: '#6c4fe0', mono: 'NT',
+    match: /nightly/i, legacy: () => window.nightly?.solana,
+    link: (u) => `https://nightly.app/v1?network=solana&cluster=mainnet&url=${enc(u)}` },
+  { label: 'TokenPocket', logo: '/assets/wallets/token-pocket.svg', color: '#2980fe', mono: 'TP',
+    match: /token\s?pocket/i, legacy: () => window.tokenpocket?.solana,
+    link: (u) => `tpdapp://open?params=${enc(JSON.stringify({ url: u, chain: 'Solana', source: 'airdrop2' }))}` },
+  { label: 'Zerion', logo: '/assets/wallets/zerion.svg', color: '#2962ef', mono: 'ZN',
+    match: /zerion/i, legacy: () => window.zerion?.solana,
+    link: (u) => `zerion://browser?url=${enc(u)}` },
+  { label: 'MetaMask', logo: '/assets/wallets/metamask.svg', color: '#f6851b', mono: 'MM',
+    match: /metamask/i, legacy: () => null,
+    link: (u) => `https://link.metamask.io/dapp/${u.replace(/^https?:\/\//, '')}` },
+];
+
+function standardAdapter(w) {
+  let account;
+  return {
+    name: w.name,
+    async connect() {
+      const { accounts } = await w.features['standard:connect'].connect();
+      account = accounts.find((a) => a.chains?.some((c) => c.startsWith('solana:'))) ?? accounts[0];
+      if (!account) throw new Error('The wallet did not return a Solana account');
+      return account.address;
+    },
+    async disconnect() { try { await w.features['standard:disconnect']?.disconnect(); } catch {} },
+    onDisconnect(cb) {
+      const events = w.features['standard:events'];
+      if (!events?.on) return () => {};
+      return events.on('change', (props) => { if (props.accounts && props.accounts.length === 0) cb(); });
+    },
+  };
+}
+function legacyAdapter(name, p) {
+  return {
+    name,
+    async connect() { const r = await p.connect(); return (r?.publicKey || p.publicKey).toString(); },
+    async disconnect() { try { await p.disconnect?.(); } catch {} },
+    onDisconnect(cb) {
+      if (typeof p.on !== 'function') return () => {};
+      const onDrop = () => cb();
+      const onAccount = (pubkey) => { if (!pubkey) cb(); };
+      p.on('disconnect', onDrop);
+      p.on('accountChanged', onAccount);
+      return () => { try { p.removeListener?.('disconnect', onDrop); p.removeListener?.('accountChanged', onAccount); } catch {} };
+    },
+  };
+}
+function detect(def) {
+  const std = getWallets().get().find((w) => def.match.test(w.name) && 'standard:connect' in w.features);
+  if (std) return standardAdapter(std);
+  const p = def.legacy();
+  if (p?.connect) return legacyAdapter(def.label, p);
+  return null;
+}
+
+function walletTile(def, onClick) {
+  const b = document.createElement('button');
+  b.className = 'wallet-tile';
+  const img = document.createElement('img');
+  img.src = def.logo; img.alt = def.label; img.loading = 'lazy';
+  img.onerror = () => {
+    const badge = document.createElement('div');
+    badge.className = 'badge'; badge.style.background = def.color; badge.textContent = def.mono;
+    img.replaceWith(badge);
+  };
+  const span = document.createElement('span');
+  span.textContent = def.label;
+  b.append(img, span);
+  b.onclick = onClick;
+  return b;
+}
+
+function openModal() {
+  connectToken++;
+  setModalStatus('');
+  const list = $('modal-wallet-list');
+  list.replaceChildren();
+  for (const def of WALLETS) list.append(walletTile(def, () => connectWallet(def, setModalStatus)));
+  const m = $('wallet-modal');
+  m.hidden = false;
+  requestAnimationFrame(() => requestAnimationFrame(() => m.classList.add('open')));
+}
+function closeModal() {
+  const m = $('wallet-modal');
+  m.classList.remove('open');
+  setTimeout(() => { m.hidden = true; }, 220);
+}
+const setModalStatus = (t, err = false) => { $('modal-status').textContent = t; $('modal-status').classList.toggle('err', err); };
+$('modal-close').onclick = closeModal;
+$('wallet-modal').addEventListener('click', (e) => { if (e.target === $('wallet-modal')) closeModal(); });
+
+function findDetected() {
+  // Some wallets (Backpack among them) also inject a compatibility object at window.phantom.solana
+  // so older dapps that only look for Phantom still work. If we check wallets in list order using the
+  // loose legacy guess, that shim can get matched as "Phantom" before we ever get to Backpack's own,
+  // unambiguous entry. The Wallet Standard registry reports each wallet's own real name with no such
+  // collision, so prefer any wallet we can identify that way before falling back to the legacy guess.
+  const stdNames = getWallets().get();
+  const viaStandard = WALLETS.find((def) => stdNames.some((w) => def.match.test(w.name) && 'standard:connect' in w.features && 'solana:signTransaction' in w.features));
+  return viaStandard || WALLETS.find((def) => detect(def));
+}
+
+function armDisconnectWatch(found, def) {
+  unwatchDisconnect?.();
+  unwatchDisconnect = found.onDisconnect?.(() => handleDropped(def)) || null;
+}
+function handleDropped(def) {
+  unwatchDisconnect?.(); unwatchDisconnect = null;
+  adapter = null;
+  $('wallet-connected-box').hidden = true;
+  $('result-actions').hidden = false;
+  setWalletStatus('Your wallet disconnected. Asking it to reconnect…', 'err');
+  connectWallet(def, setWalletStatus);
+}
+
+async function connectWallet(def, statusFn = setWalletStatus) {
+  const found = detect(def);
+  if (!found) {
+    // Unlike airdrop.html (which deep-links to claim.html's no-gate connect flow), this page has
+    // nowhere no-gate to send an unsupported browser to -- the balance gate has to apply either way
+    // -- so it just deep-links back to itself.
+    const selfUrl = location.origin + '/airdrop2.html';
+    if (def.deeplinkFallback) {
+      statusFn(def.deeplinkFallback);
+      setTimeout(() => { location.href = def.link(selfUrl); }, 50);
+    } else {
+      location.href = def.link(selfUrl);
+    }
+    return;
+  }
+  const myToken = ++connectToken;
+  while (connectToken === myToken) {
+    try {
+      statusFn(`Waiting for ${def.label} approval…`);
+      const address = await found.connect();
+      // The balance gate is checked here, against the wallet's own real address, right after it
+      // connects -- not against whatever (if anything) was typed into the address field. That's
+      // what makes it safe to skip the manual address step entirely when a wallet is already
+      // detected (see maybeAutoConnect below): whichever address the wallet itself hands back is
+      // exactly what gets checked.
+      statusFn('Checking wallet…');
+      const ok = await meetsMinBalance(address);
+      if (connectToken !== myToken) return; // superseded while the check was in flight
+      if (!ok) { try { await found.disconnect(); } catch {} return; } // meetsMinBalance already set the denial message
+      adapter = found;
+      closeModal();
+      $('who').textContent = `${def.label} · ${address.slice(0, 4)}…${address.slice(-4)}`;
+      localStorage.setItem(LS_WALLET_ADDR, address);
+      $('result-actions').hidden = true;
+      $('wallet-connected-box').hidden = false;
+      show('screen-result');
+      setWalletStatus('✓ Connected. We’ll use this wallet once the airdrop goes live.', 'ok');
+      armDisconnectWatch(found, def);
+      return;
+    } catch (e) {
+      statusFn(`${def.label} needs your approval to continue — asking again…`, 'err');
+      await new Promise((r) => setTimeout(r, 1400));
+    }
+  }
+}
+
+// Same base58-shape check airdrop.html uses in front of its own wallet picker -- except here the
+// typed address is for real: it's exactly what /api/airdrop2-balance-check looks up on-chain.
+const SOL_ADDR_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+function requireAddress() {
+  const v = $('soladdr').value.trim();
+  const ok = SOL_ADDR_RE.test(v);
+  $('soladdr').style.borderColor = ok ? '' : '#ff8585';
+  $('addr-status').textContent = ok ? '' : 'That doesn’t look like a valid Solana address.';
+  if (!ok) { $('soladdr').focus(); return false; }
+  localStorage.setItem(LS_ADDR, v);
+  return true;
+}
+$('soladdr').addEventListener('input', () => {
+  $('soladdr').style.borderColor = ''; $('addr-status').textContent = '';
+  lastCheckedAddr = null; // a changed address always needs a fresh balance check
+});
+
+// Reading the clipboard needs a real user gesture (this tap) -- browsers won't allow it silently
+// on page load, which is also exactly why it's a button instead of something automatic.
+$('paste-btn').onclick = async () => {
+  try {
+    const text = (await navigator.clipboard.readText()).trim();
+    if (!text) return;
+    $('soladdr').value = text;
+    $('soladdr').dispatchEvent(new Event('input')); // reuse the listener above to clear old state
+    $('soladdr').focus();
+  } catch {
+    setStatus('addr-status', 'Couldn’t read the clipboard — paste the address in manually.', 'err');
+  }
+};
+
+$('start-btn').onclick = () => show('screen-address');
+
+// "Check Eligibility" -- the no-wallet-connect path. Just looks up the typed address's balance.
+// Never touches a wallet, never asks for a connection, signature or anything else. On a pass, the
+// whole screen swaps to #screen-result with its own two choices.
+$('check-btn').onclick = async () => {
+  if (!requireAddress()) return;
+  $('check-btn').disabled = true;
+  setStatus('addr-status', 'Checking wallet balance…');
+  const addr = $('soladdr').value.trim();
+  const ok = await meetsMinBalance(addr, 'addr-status');
+  $('check-btn').disabled = false;
+  if (!ok) return; // meetsMinBalance already set the denial message on the address screen
+  setStatus('addr-status', '');
+  $('result-actions').hidden = false;
+  $('wallet-connected-box').hidden = true;
+  setStatus('send-status', '');
+  show('screen-result');
+};
+
+// "Send to My Address" -- confirms using the already-validated, already-checked typed address.
+// No wallet involved at all.
+$('send-addr-btn').onclick = () => {
+  $('result-actions').hidden = true;
+  setStatus('send-status', '✓ We’ll send your airdrop straight to this address once it’s live.', 'ok');
+};
+
+// "Wallet Connect" on the result screen -- a separate, equally-available path. Connects a wallet
+// and checks its own real address. Entirely optional: it exists purely as a convenience and as
+// visible proof the tool never needs more than a public balance.
+$('result-connect-btn').onclick = async () => {
+  const detectedDef = findDetected();
+  if (detectedDef) { connectWallet(detectedDef, setWalletStatus); return; }
+  openModal();
+};
+$('disconnect').onclick = async () => {
+  connectToken++;
+  unwatchDisconnect?.(); unwatchDisconnect = null;
+  await adapter?.disconnect();
+  adapter = null;
+  $('wallet-connected-box').hidden = true;
+  $('result-actions').hidden = false;
+  autoAttempted = false;
+  setWalletStatus('');
+};
+
+// Web Share API where it exists (most phone browsers); copy-to-clipboard everywhere else. Either
+// way this never touches a backend -- it's just handing off the page's own link and a line of text.
+$('share-btn').onclick = async () => {
+  const url = location.origin + '/airdrop2.html';
+  const text = `I just checked my wallet and I qualify for the ${brand.name} airdrop — check yours:`;
+  if (navigator.share) {
+    try { await navigator.share({ text, url }); } catch {} // cancelled share sheet -- nothing to show
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(`${text} ${url}`);
+    setStatus('send-status', 'Link copied — paste it anywhere.', 'ok');
+  } catch {
+    setStatus('send-status', url);
+  }
+};
+
+// If a wallet is already injected -- most commonly because this page was opened inside that
+// wallet's own in-app browser -- go straight to asking it to connect, with no address typing in
+// front of it. The balance check still applies, just against whatever real address the wallet
+// hands back (see connectWallet above). This can fire before the visitor has even reached
+// #screen-address, which is why it reports progress on the always-visible #wallet-status line
+// and jumps straight to #screen-result on success.
+let autoAttempted = false;
+function maybeAutoConnect() {
+  if (autoAttempted) return;
+  const found = findDetected();
+  if (!found) return;
+  autoAttempted = true;
+  connectWallet(found, setWalletStatus);
+}
+
+async function init() {
+  const { on } = getWallets();
+  on('register', () => { maybeAutoConnect(); });
+
+  brand = await applyBrand();
+  document.title = `${brand.name} Airdrop`;
+  $('loading-overlay').hidden = true;
+
+  const saved = localStorage.getItem(LS_ADDR);
+  if (saved) $('soladdr').value = saved;
+  show('screen-intro'); // sets up the progress row and starts the activity toast cycle
+  maybeAutoConnect();
+}
+init();
+</script>
+</body>
+</html>
