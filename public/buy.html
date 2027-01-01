@@ -65,6 +65,7 @@
   button:disabled { opacity:.45; }
   button.link { background:none; border:0; color:color-mix(in srgb, var(--glow) 70%, var(--contrast) 30%); font:inherit; padding:0 0 0 6px; transition: opacity .15s ease; }
   button.link:active { opacity:.6; }
+  #evm-show-btn, #evm-back { display:block; width:100%; text-align:center; padding:10px 0 0; }
   .grid { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; }
   .wallet-tile { display:flex; flex-direction:column; align-items:center; gap:8px; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px 6px 12px; color:var(--fg); font:inherit; text-align:center; transition: transform .12s ease, background-color .15s ease; }
   .wallet-tile:active { transform:scale(.94); background-color:var(--panel); }
@@ -166,6 +167,33 @@
     <h2>Connect your wallet</h2>
     <p class="muted">Connect a wallet to buy $FLOAT.</p>
     <button id="connect-btn" class="pill">Connect Wallet</button>
+    <button id="evm-show-btn" class="link" hidden>Or pay with ETH, USDC or USDT &rsaquo;</button>
+  </section>
+
+  <!-- Alternative path: pay with ETH/USDC/USDT on Ethereum or Base instead of a Solana wallet -->
+  <section id="evm-connect" class="card" hidden>
+    <h2>Pay with ETH, USDC or USDT</h2>
+    <p class="muted">Works from Ethereum mainnet or Base. <span data-brand="token-symbol">$FLOAT</span> is a Solana token, so you'll also need a Solana address to receive it -- paste one in below, or connect a Solana wallet above first and it'll be filled in for you.</p>
+    <label for="evm-chain">Network</label>
+    <select id="evm-chain"><option value="ethereum">Ethereum</option><option value="base">Base</option></select>
+    <label for="evm-asset">Pay with</label>
+    <select id="evm-asset"></select>
+    <label for="evm-usd">USD to spend</label>
+    <input id="evm-usd" inputmode="decimal" placeholder="10" autocomplete="off" />
+    <label for="evm-sol-address">Solana address to receive <span data-brand="token-symbol">$FLOAT</span></label>
+    <input id="evm-sol-address" placeholder="Paste your Solana address" autocomplete="off" />
+    <p id="evm-estimate" class="muted"></p>
+    <button id="evm-connect-btn" class="pill">Connect ETH wallet</button>
+    <p id="evm-who" class="muted" hidden></p>
+    <button id="evm-pay-btn" class="pill" hidden>Send payment</button>
+    <p id="evm-status" role="status"></p>
+    <button id="evm-back" class="link">&lsaquo; Back</button>
+  </section>
+
+  <!-- Waiting for the EVM payment to confirm and $FLOAT to be delivered -->
+  <section id="evm-confirm" class="card" hidden>
+    <h2>Confirming your payment&hellip;</h2>
+    <p class="muted" id="evm-confirm-note"></p>
   </section>
 
   <!-- Step 2: buy -->
@@ -230,7 +258,7 @@
 <script type="module">
 import { Connection, VersionedTransaction } from '@solana/web3.js';
 import { getWallets } from '@wallet-standard/app';
-import { decodeDirectTokenPurchase, decodePurchase, decodeTokenPurchase, formatUnits, loadLookupTables, pk, tableKeys } from './purchase.js';
+import { decodeDirectTokenPurchase, decodePurchase, decodeTokenPurchase, formatUnits, loadLookupTables, parseUnits, pk, tableKeys } from './purchase.js';
 import { applyBrand } from './brand.js';
 import { previewTransaction } from './txn-preview.js';
 
@@ -654,6 +682,140 @@ async function waitForConfirmation(sig) {
   setStatus(`Still confirming. Check here: ${link}`);
 }
 
+// ---- Pay with ETH / USDC / USDT (Ethereum mainnet or Base) instead of a Solana wallet -----------
+// A wholly separate path from the Solana buy flow above: a different wallet standard (MetaMask/any
+// EIP-1193 provider, not a Solana wallet), a plain transfer the buyer's own wallet signs and
+// broadcasts itself, and delivery that happens afterwards once our backend has verified that payment
+// on-chain. Nothing above this section is touched by any of it.
+let evmConfig = { enabled: false };
+let evmPriceInfo = null;
+let evmAddress = null;
+const setEvmStatus = (t, err = false) => { $('evm-status').textContent = t; $('evm-status').classList.toggle('err', err); };
+
+function evmAssetsFor(chainKey) {
+  const c = evmConfig.chains?.[chainKey];
+  return c ? c.assets : [];
+}
+function refreshEvmAssetOptions() {
+  const sel = $('evm-asset');
+  sel.replaceChildren(...evmAssetsFor($('evm-chain').value).map((a) => new Option(a, a)));
+}
+$('evm-chain').onchange = refreshEvmAssetOptions;
+
+async function loadEvmEstimate() {
+  const usd = Number($('evm-usd').value);
+  if (!(usd > 0)) { $('evm-estimate').textContent = ''; return; }
+  try {
+    if (!evmPriceInfo) evmPriceInfo = await (await fetch('/api/evm-price')).json();
+    const asset = $('evm-asset').value;
+    const assetAmount = asset === 'ETH' ? usd / evmPriceInfo.ethUsd : usd; // USDC/USDT treated as $1 each
+    const tokenEstimate = (usd / evmPriceInfo.solUsd) * evmPriceInfo.tokensPerSol;
+    $('evm-estimate').textContent = `About ${assetAmount.toFixed(asset === 'ETH' ? 6 : 2)} ${asset} \u2192 ~${tokenEstimate.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${brandInfo.tokenSymbol.replace(/^\$/, '')} (exact amount is fixed once your payment is confirmed on-chain)`;
+  } catch { $('evm-estimate').textContent = ''; }
+}
+$('evm-usd').oninput = loadEvmEstimate;
+$('evm-asset').onchange = loadEvmEstimate;
+
+$('evm-show-btn').onclick = () => {
+  $('connect').hidden = true;
+  $('evm-connect').hidden = false;
+  refreshEvmAssetOptions();
+  // If a Solana wallet is already connected through the flow above, there's no reason to make
+  // someone type their own address back in -- use it automatically (still editable).
+  const already = $('who').dataset.address;
+  if (already && !$('evm-sol-address').value) $('evm-sol-address').value = already;
+};
+$('evm-back').onclick = () => { $('evm-connect').hidden = true; $('connect').hidden = false; };
+
+$('evm-connect-btn').onclick = async () => {
+  if (!window.ethereum) { setEvmStatus('No ETH wallet found. Install MetaMask (or another EVM wallet) and try again.', true); return; }
+  try {
+    const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+    evmAddress = accounts[0];
+    const chainCfg = evmConfig.chains[$('evm-chain').value];
+    try {
+      await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: chainCfg.chainIdHex }] });
+    } catch (switchErr) {
+      // 4902: the wallet doesn't have this network yet -- only Base commonly needs adding; Ethereum
+      // mainnet is already in every wallet by default.
+      if (switchErr.code === 4902 && $('evm-chain').value === 'base') {
+        await window.ethereum.request({ method: 'wallet_addEthereumChain', params: [{ chainId: '0x2105', chainName: 'Base', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: ['https://mainnet.base.org'], blockExplorerUrls: ['https://basescan.org'] }] });
+      } else throw switchErr;
+    }
+    $('evm-who').hidden = false;
+    $('evm-who').textContent = `Connected: ${evmAddress.slice(0, 6)}\u2026${evmAddress.slice(-4)} on ${chainCfg.label}`;
+    $('evm-pay-btn').hidden = false;
+    setEvmStatus('');
+  } catch (e) { setEvmStatus(e.message || 'Could not connect that wallet', true); }
+};
+
+$('evm-pay-btn').onclick = async () => {
+  try {
+    if (!evmAddress) throw new Error('Connect an ETH wallet first');
+    const solAddress = $('evm-sol-address').value.trim();
+    if (!solAddress) throw new Error('Enter the Solana address that should receive your tokens');
+    try { pk(solAddress); } catch { throw new Error('That does not look like a valid Solana address'); }
+    const chainKey = $('evm-chain').value;
+    const asset = $('evm-asset').value;
+    const chainCfg = evmConfig.chains[chainKey];
+    const usd = $('evm-usd').value;
+    if (!(Number(usd) > 0)) throw new Error('Enter an amount to spend');
+    if (!evmPriceInfo) evmPriceInfo = await (await fetch('/api/evm-price')).json();
+
+    $('evm-pay-btn').disabled = true;
+    setEvmStatus('Check your ETH wallet to approve the payment\u2026');
+    let txHash;
+    if (asset === 'ETH') {
+      const amountWei = parseUnits((usd / evmPriceInfo.ethUsd).toFixed(18), 18);
+      txHash = await window.ethereum.request({ method: 'eth_sendTransaction', params: [{ from: evmAddress, to: evmConfig.treasury, value: '0x' + amountWei.toString(16) }] });
+    } else {
+      const tokenAddress = chainCfg.tokenAddresses?.[asset];
+      if (!tokenAddress) throw new Error('That asset is not available on this network');
+      const amountRaw = parseUnits(Number(usd).toFixed(6), 6); // USDC/USDT: treated as $1 each, 6 decimals
+      const selector = '0xa9059cbb'; // transfer(address,uint256)
+      const toParam = evmConfig.treasury.replace(/^0x/, '').toLowerCase().padStart(64, '0');
+      const amountParam = amountRaw.toString(16).padStart(64, '0');
+      txHash = await window.ethereum.request({ method: 'eth_sendTransaction', params: [{ from: evmAddress, to: tokenAddress, data: selector + toParam + amountParam }] });
+    }
+
+    $('evm-connect').hidden = true;
+    $('evm-confirm').hidden = false;
+    $('evm-confirm-note').textContent = 'Payment sent. Waiting for it to confirm on-chain, then delivering your tokens\u2026';
+    await pollEvmSubmit(chainKey, asset, txHash, solAddress);
+  } catch (e) {
+    setEvmStatus(e.message || 'Payment was cancelled', true);
+  } finally { $('evm-pay-btn').disabled = false; }
+};
+
+async function pollEvmSubmit(chain, asset, txHash, solanaAddress) {
+  for (let i = 0; i < 30; i++) {
+    try {
+      const res = await fetch('/api/evm-submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chain, asset, txHash, solanaAddress }) });
+      const data = await res.json();
+      if (res.ok) {
+        $('evm-confirm').hidden = true;
+        $('done-note').innerHTML = `Done. ${formatUnits(BigInt(data.tokenRaw), data.decimals)} ${brandInfo.tokenSymbol.replace(/^\$/, '')} sent to your Solana address. <a href="https://solscan.io/tx/${data.signature}" target="_blank" rel="noopener">View delivery</a>`;
+        $('done').hidden = false;
+        return;
+      }
+      if (!/wait|confirmation|not found yet/i.test(data.error || '')) {
+        $('evm-confirm-note').textContent = data.error || 'Something went wrong verifying your payment.';
+        return;
+      }
+      $('evm-confirm-note').textContent = `${data.error} (checking again\u2026)`;
+    } catch { /* network hiccup -- just retry */ }
+    await new Promise((r) => setTimeout(r, 4000));
+  }
+  $('evm-confirm-note').textContent = 'Still waiting to confirm. This can take a minute or two on a busy network -- no need to send the payment again.';
+}
+
+async function loadEvmConfig() {
+  try {
+    evmConfig = await (await fetch('/api/evm-config')).json();
+    if (evmConfig.enabled) $('evm-show-btn').hidden = false;
+  } catch { evmConfig = { enabled: false }; }
+}
+
 async function init() {
   const brand = await applyBrand();
   brandInfo = brand;
@@ -671,6 +833,7 @@ async function init() {
     : 'The sale is not open yet. Check back soon.';
   if (!config.enabled) return;
   $('connect').hidden = false;
+  loadEvmConfig();
   const { on } = getWallets();
   on('register', maybeAutoConnect);
   maybeAutoConnect();
