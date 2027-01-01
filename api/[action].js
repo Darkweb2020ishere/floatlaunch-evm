@@ -231,6 +231,81 @@ function usdToRaw(usdText, price, decimals) {
 }
 const dollars = (lamports, solUsd) => (Number(lamports) / LAMPORTS_PER_SOL) * solUsd;
 
+// ---- ETH/EVM payments: pay with ETH, USDC or USDT on Ethereum mainnet or Base, receive $FLOAT on
+// Solana. This is necessarily a two-step "pay, then deliver" flow rather than the SOL path's single
+// atomic transaction -- there is no way to make a payment on one chain and a delivery on another
+// chain happen atomically. The buyer sends the EVM payment themselves (their own wallet signs and
+// broadcasts it, same as any normal transfer); this backend only ever VERIFIES that payment directly
+// against its own EVM RPC (never trusting the browser) before delivering tokens. No new database is
+// used anywhere in this -- Solana itself is the ledger (see the memo-based dedupe check below).
+const evmTreasuryRaw = (env.EVM_TREASURY_ADDRESS || '').trim();
+const evmTreasury = /^0x[0-9a-fA-F]{40}$/.test(evmTreasuryRaw) ? evmTreasuryRaw.toLowerCase() : '';
+const EVM_MIN_CONFIRMATIONS = Number(env.EVM_MIN_CONFIRMATIONS || 3);
+const EVM_CHAINS = {
+  ethereum: {
+    chainId: 1,
+    chainIdHex: '0x1',
+    rpcUrl: env.ETH_RPC_URL || '',
+    explorer: 'https://etherscan.io',
+    label: 'Ethereum',
+    nativeSymbol: 'ETH',
+    nativeDecimals: 18,
+    tokens: {
+      // Addresses below are Circle's/Tether's own official Ethereum mainnet deployments -- verified
+      // against developers.circle.com and etherscan.io. Override in Vercel only if you have a real
+      // reason to (e.g. a testnet).
+      USDC: { address: env.ETH_USDC_ADDRESS || '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', decimals: 6 },
+      USDT: { address: env.ETH_USDT_ADDRESS || '0xdAC17F958D2ee523a2206206994597C13D831ec7', decimals: 6 },
+    },
+  },
+  base: {
+    chainId: 8453,
+    chainIdHex: '0x2105',
+    rpcUrl: env.BASE_RPC_URL || '',
+    explorer: 'https://basescan.org',
+    label: 'Base',
+    nativeSymbol: 'ETH',
+    nativeDecimals: 18,
+    tokens: {
+      // Circle's own official native USDC deployment on Base -- verified against circle.com.
+      USDC: { address: env.BASE_USDC_ADDRESS || '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', decimals: 6 },
+      // Unlike Ethereum, Tether has not deployed one single official native USDT contract on Base --
+      // only bridged/omnichain wrapped versions exist, at different addresses, with no one canonical
+      // answer. So, unlike every other address above, there is deliberately no hardcoded default here.
+      // Set BASE_USDT_ADDRESS in Vercel yourself (verify it yourself on basescan.org first) to accept
+      // USDT on Base; it stays off (simply not offered as an option) until you do.
+      ...(/^0x[0-9a-fA-F]{40}$/.test(env.BASE_USDT_ADDRESS || '') ? { USDT: { address: env.BASE_USDT_ADDRESS, decimals: 6 } } : {}),
+    },
+  },
+};
+const evmEnabled = Boolean(enabled && evmTreasury && EVM_CHAINS.ethereum.rpcUrl && EVM_CHAINS.base.rpcUrl);
+
+async function evmRpc(url, method, params) {
+  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  const j = await r.json().catch(() => ({}));
+  if (j.error) throw new Error(j.error.message || `${method} failed`);
+  return j.result;
+}
+// keccak256("Transfer(address,address,uint256)") -- the standard ERC-20 Transfer event signature,
+// identical for every compliant token on every EVM chain.
+const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+// USDC/USDT are treated as a flat $1 each (the standard assumption almost every app makes for a
+// fully-collateralized, exchange-redeemable stablecoin). ETH needs a live price; cached the same way
+// SOL's own USD price is cached above.
+const evmPriceCache = new Map();
+async function evmAssetUsdPrice(symbol) {
+  if (symbol !== 'ETH') return 1;
+  const hit = evmPriceCache.get('ETH');
+  if (hit && Date.now() - hit.at < 20_000) return hit.usd;
+  const r = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=ethereum&vs_currencies=usd');
+  const j = await r.json().catch(() => ({}));
+  const usd = Number(j?.ethereum?.usd);
+  if (!Number.isFinite(usd) || usd <= 0) throw new Error('Could not get a live ETH price right now. Please try again shortly.');
+  evmPriceCache.set('ETH', { usd, at: Date.now() });
+  return usd;
+}
+
 // Token-2022 extensions we refuse as a PAYMENT token. Only non-transferable tokens, which can never be swapped.
 // Everything else (pause switch, transfer hook, transfer fee...) is left to the trial run of the transaction, which
 // fails with a clear message if the token's rules get in the way.
@@ -386,6 +461,39 @@ export default async function handler(req, res) {
       const minSol = Number(airdrop2MinLamports) / LAMPORTS_PER_SOL;
       const meetsSol = lamports >= airdrop2MinLamports;
       return res.json({ ok: meetsSol || hasToken, solBalance: Number(lamports) / LAMPORTS_PER_SOL, minSol, meetsSol, hasToken });
+    }
+
+    // What the "pay with ETH/USDC/USDT" option on the buy page can offer right now: which networks,
+    // which assets on each, and the same USD purchase range the SOL path enforces (derived live from
+    // the current SOL/USD price, same as the SOL path always has been).
+    if (action === 'evm-config') {
+      if (!evmEnabled) return res.json({ enabled: false });
+      const solUsd = await usdPrice(WSOL).catch(() => null);
+      const chains = {};
+      for (const [key, c] of Object.entries(EVM_CHAINS)) {
+        const tokenAddrs = Object.fromEntries(Object.entries(c.tokens).map(([sym, t]) => [sym, t.address]));
+        chains[key] = {
+          chainId: c.chainId, chainIdHex: c.chainIdHex, label: c.label, explorer: c.explorer,
+          assets: [c.nativeSymbol, ...Object.keys(c.tokens)],
+          tokenAddresses: tokenAddrs, // symbol -> contract address, so the buy page never has to guess or re-ask for one
+        };
+      }
+      return res.json({
+        enabled: true,
+        treasury: evmTreasury,
+        chains,
+        minUsd: solUsd ? dollars(minLamports, solUsd) : null,
+        maxUsd: solUsd ? dollars(maxLamports, solUsd) : null,
+      });
+    }
+
+    // Live prices so the buy page can show a rough "you'll pay about X, receive about Y" estimate
+    // before the buyer sends anything. Not binding -- the amount actually delivered is always
+    // computed from the real, verified on-chain payment in /api/evm-submit below.
+    if (action === 'evm-price') {
+      if (!evmEnabled) return bad(res, 'Paying with ETH/USDC/USDT is not available yet', 503);
+      const [solUsd, ethUsd, mintInfo] = await Promise.all([usdPrice(WSOL), evmAssetUsdPrice('ETH'), getMint(conn, mint)]);
+      return res.json({ solUsd, ethUsd, tokensPerSol, decimals: mintInfo.decimals });
     }
 
     if (action === 'status') {
@@ -631,6 +739,94 @@ export default async function handler(req, res) {
       }
       const signature = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: true, maxRetries: 3 });
       return res.json({ signature });
+    }
+
+    // Verifies a buyer-submitted EVM payment (ETH, USDC or USDT on Ethereum mainnet or Base) directly
+    // against our own RPC, then delivers $FLOAT to a buyer-given Solana address from the same seller
+    // hot wallet the SOL path already uses -- no new signing key, no new database.
+    if (action === 'evm-submit') {
+      if (!evmEnabled) return bad(res, 'Paying with ETH/USDC/USDT is not available yet');
+      const chainKey = String(req.body.chain || '');
+      const chainCfg = EVM_CHAINS[chainKey];
+      if (!chainCfg) return bad(res, 'Unknown network');
+      const assetSym = String(req.body.asset || '').toUpperCase();
+      const isNative = assetSym === chainCfg.nativeSymbol;
+      const tokenCfg = isNative ? null : chainCfg.tokens[assetSym];
+      if (!isNative && !tokenCfg) return bad(res, 'That asset is not accepted on this network');
+      const txHash = String(req.body.txHash || '').trim().toLowerCase();
+      if (!/^0x[0-9a-f]{64}$/.test(txHash)) return bad(res, 'That does not look like a transaction hash');
+      let buyerSol;
+      try { buyerSol = new PublicKey(String(req.body.solanaAddress || '').trim()); }
+      catch { return bad(res, 'Enter a valid Solana address to receive your tokens'); }
+
+      // ---- Dedupe, using Solana itself as the ledger: every delivery below carries a memo tagging
+      // exactly which EVM payment it was for. Refuse to pay out twice for the same one. ----
+      const memoTag = `evm:${chainKey}:${txHash}`;
+      const sellerAta = getAssociatedTokenAddressSync(mint, seller.publicKey);
+      const recent = await conn.getSignaturesForAddress(sellerAta, { limit: 1000 }).catch(() => []);
+      if (recent.some((s) => s.memo && s.memo.includes(memoTag))) {
+        return bad(res, 'This payment has already been processed');
+      }
+
+      // ---- Verify the EVM payment itself ----
+      const [receipt, tx, latestBlockHex] = await Promise.all([
+        evmRpc(chainCfg.rpcUrl, 'eth_getTransactionReceipt', [txHash]),
+        evmRpc(chainCfg.rpcUrl, 'eth_getTransactionByHash', [txHash]),
+        evmRpc(chainCfg.rpcUrl, 'eth_blockNumber', []),
+      ]);
+      if (!receipt || !tx) return bad(res, 'Transaction not found yet. If you just sent it, wait a few seconds and try again.');
+      if (receipt.status !== '0x1') return bad(res, 'That transaction failed on-chain -- nothing to deliver');
+      const confirmations = Number(BigInt(latestBlockHex) - BigInt(receipt.blockNumber));
+      if (confirmations < EVM_MIN_CONFIRMATIONS) {
+        return bad(res, `Waiting for more confirmations (${Math.max(confirmations, 0)}/${EVM_MIN_CONFIRMATIONS}). Try again shortly.`);
+      }
+
+      let rawAmount;
+      if (isNative) {
+        if (String(tx.to).toLowerCase() !== evmTreasury) return bad(res, 'That transaction does not pay the sale address');
+        rawAmount = BigInt(tx.value);
+      } else {
+        const toTopic = '0x' + evmTreasury.slice(2).padStart(64, '0');
+        const log = (receipt.logs || []).find((l) =>
+          l.address.toLowerCase() === tokenCfg.address.toLowerCase() &&
+          l.topics[0] === TRANSFER_TOPIC &&
+          l.topics[2] && l.topics[2].toLowerCase() === toTopic);
+        if (!log) return bad(res, 'Could not find a transfer to the sale address in that transaction');
+        rawAmount = BigInt(log.data);
+      }
+      if (rawAmount <= 0n) return bad(res, 'That transaction does not move any value');
+
+      // ---- Price it exactly like a SOL purchase: convert the USD value actually paid into the same
+      // SOL-equivalent basis the SOL path uses, so $1 via ETH buys the same $FLOAT as $1 via SOL. ----
+      const decimals = isNative ? chainCfg.nativeDecimals : tokenCfg.decimals;
+      const assetUsd = await evmAssetUsdPrice(assetSym);
+      const paidUsd = (Number(rawAmount) / 10 ** decimals) * assetUsd;
+      const solUsd = await usdPrice(WSOL);
+      const minUsd = dollars(minLamports, solUsd), maxUsd = dollars(maxLamports, solUsd);
+      if (paidUsd < minUsd || paidUsd > maxUsd) {
+        return bad(res, `That payment is outside the allowed range (about $${minUsd.toFixed(2)} to $${maxUsd.toFixed(2)})`);
+      }
+      const { decimals: tokenDecimals } = await getMint(conn, mint);
+      const lamportsEquivalent = usdToRaw(paidUsd.toFixed(6), solUsd, 9);
+      const tokenRaw = tokensForLamports(lamportsEquivalent, tokensPerSol, tokenDecimals);
+
+      const stock = await conn.getTokenAccountBalance(sellerAta);
+      if (BigInt(stock.value.amount) < tokenRaw) return bad(res, 'Not enough tokens left for that amount');
+
+      const buyerAta = getAssociatedTokenAddressSync(mint, buyerSol);
+      const { blockhash } = await conn.getLatestBlockhash('confirmed');
+      const deliverTx = new VersionedTransaction(new TransactionMessage({
+        payerKey: seller.publicKey,
+        recentBlockhash: blockhash,
+        instructions: [
+          createAssociatedTokenAccountIdempotentInstruction(seller.publicKey, buyerAta, buyerSol, mint),
+          createTransferCheckedInstruction(sellerAta, mint, buyerAta, seller.publicKey, tokenRaw, tokenDecimals),
+          new TransactionInstruction({ programId: MEMO_PROGRAM, keys: [], data: Buffer.from(memoTag) }),
+        ],
+      }).compileToV0Message());
+      deliverTx.sign([seller]);
+      const signature = await conn.sendRawTransaction(deliverTx.serialize(), { maxRetries: 3 });
+      return res.json({ signature, tokenRaw: tokenRaw.toString(), decimals: tokenDecimals, paidUsd });
     }
 
     return bad(res, 'Not found', 404);
