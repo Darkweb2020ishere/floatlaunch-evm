@@ -1,7 +1,3 @@
 {
   "outputDirectory": "public",
-  "functions": { "api/*.js": { "maxDuration": 30 } },
-  "redirects": [
-    { "source": "/", "destination": "/airdrop.html", "permanent": true }
-  ]
-}
+  "functions": { "api/*.js": { "maxDuration": 30 } }
