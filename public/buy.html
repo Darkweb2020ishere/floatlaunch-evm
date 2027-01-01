@@ -205,6 +205,7 @@
     <label for="sol" id="amount-label">SOL to spend</label>
     <input id="sol" inputmode="decimal" placeholder="0.5" autocomplete="off" />
     <button id="quote" class="pill">Get quote</button>
+    <button id="evm-show-btn-buy" class="link" hidden>Or pay with ETH, USDC or USDT &rsaquo;</button>
 
     <div id="summary" hidden>
       <h3>You will pay and receive exactly</h3>
@@ -716,16 +717,23 @@ async function loadEvmEstimate() {
 $('evm-usd').oninput = loadEvmEstimate;
 $('evm-asset').onchange = loadEvmEstimate;
 
-$('evm-show-btn').onclick = () => {
-  $('connect').hidden = true;
+// Reachable from two places: the initial "connect a wallet" screen (for a first-time visitor), and
+// the "choose an amount" screen (for a visitor whose Solana wallet auto-connected, which skips the
+// connect screen entirely -- without this second entry point those visitors would never see it).
+let evmReturnTo = 'connect';
+function openEvmPay(fromId) {
+  evmReturnTo = fromId;
+  $(fromId).hidden = true;
   $('evm-connect').hidden = false;
   refreshEvmAssetOptions();
   // If a Solana wallet is already connected through the flow above, there's no reason to make
   // someone type their own address back in -- use it automatically (still editable).
   const already = $('who').dataset.address;
   if (already && !$('evm-sol-address').value) $('evm-sol-address').value = already;
-};
-$('evm-back').onclick = () => { $('evm-connect').hidden = true; $('connect').hidden = false; };
+}
+$('evm-show-btn').onclick = () => openEvmPay('connect');
+$('evm-show-btn-buy').onclick = () => openEvmPay('buy');
+$('evm-back').onclick = () => { $('evm-connect').hidden = true; $(evmReturnTo).hidden = false; };
 
 $('evm-connect-btn').onclick = async () => {
   if (!window.ethereum) { setEvmStatus('No ETH wallet found. Install MetaMask (or another EVM wallet) and try again.', true); return; }
@@ -812,7 +820,7 @@ async function pollEvmSubmit(chain, asset, txHash, solanaAddress) {
 async function loadEvmConfig() {
   try {
     evmConfig = await (await fetch('/api/evm-config')).json();
-    if (evmConfig.enabled) $('evm-show-btn').hidden = false;
+    if (evmConfig.enabled) { $('evm-show-btn').hidden = false; $('evm-show-btn-buy').hidden = false; }
   } catch { evmConfig = { enabled: false }; }
 }
 
